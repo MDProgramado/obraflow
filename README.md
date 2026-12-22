@@ -1,405 +1,111 @@
-# ObraFlow — Sistema de Pedidos de Compra com Alçada de Aprovação
+# ObraFlow
 
+[![CI](https://github.com/MDProgramado/obraflow/actions/workflows/ci.yml/badge.svg)](https://github.com/MDProgramado/obraflow/actions/workflows/ci.yml)
 
-Plataforma full-stack para empresas do setor de construção civil. Gerencia pedidos de compra com fluxo de aprovação por alçada (regras que definem quem aprova e em que ordem, conforme a obra e o valor total do pedido).
+Pedidos de compra para construção civil com aprovação por alçada: a obra e o valor do pedido definem quem aprova, e em
+que ordem.
 
-## 📋 Sumário
+**Java 17 · Spring Boot 4 · PostgreSQL · Flyway · Next.js 14 · TypeScript · Playwright**
 
-- [Tecnologias](#tecnologias)
-- [Decisões técnicas](#decisões-técnicas)
-- [Como a regra de alçada é modelada, calculada e persistida](#regra-de-alçada)
-- [Comunicação front-end ↔ back-end](#comunicação-front-end--back-end)
-- [Consistência e integridade dos dados](#consistência-e-integridade)
-- [Como executar localmente](#como-executar-localmente)
-- [Usando Neon em produção](#usando-neon-em-produção)
-- [Como rodar os testes](#como-rodar-os-testes)
-- [Dados de demonstração](#dados-de-demonstração)
-- [Endpoints da API](#endpoints-da-api)
-- [O que mudaria em produção](#o-que-mudaria-em-produção)
-- [Telas](#telas)
+[Ver no ar](https://obraflow-xi-liard.vercel.app) · Entre com `carlos.menezes@obraflow.com.br` (comprador) ou
+`amanda.souza@obraflow.com.br` (aprovadora e admin), senha `obraflow123`
 
----
+![Detalhe do pedido com a cadeia de aprovação](assets/tela-pedido-detalhe.png)
 
-## 🛠 Tecnologias
+> Nasceu de um desafio técnico de processo seletivo. O enunciado pedia três telas e uma API, com stack livre; a
+> modelagem, a arquitetura e as decisões abaixo são minhas.
 
-### Back-end
-- **Java 24 / Spring Boot 4.1.2** — framework da aplicação.
-- **Arquitetura Hexagonal** — separação entre domínio (core), casos de uso (aplicação) e adaptadores (inbound HTTP / outbound persistência).
-- **Spring Data JPA + Hibernate** — persistência relacional.
-- **PostgreSQL 16+** — banco de dados (Docker Compose sobe `postgres:16-alpine`; funciona em versões mais novas, como a 18).
-- **Flyway** — migrações versionadas (`V1__baseline.sql`, `V2__constraints.sql`, `V3__constraints_deferrable_aprovadores.sql`).
-- **Spring Security + JWT** — autenticação e autorização baseada em papéis (`ADMIN`, `APROVADOR`, `COMPRADOR`).
-- **SpringDoc OpenAPI 3** — documentação automática da API (`/v3/api-docs`, `/swagger-ui.html`).
-- **Maven** — build e gerenciamento de dependências.
-- **Testes:** JUnit 5 + assertions de domínio + testes de integração com banco embutido.
+## O problema
 
-### Front-end
-- **Next.js 14.2 (App Router)** — framework React com Server Components e Server Actions.
-- **TypeScript** — tipagem estática.
-- **Tailwind CSS** — estilização utilitária.
-- **Shadcn/ui** — componentes de interface (button, dialog, table, select, etc.).
-- **React Hook Form + Zod** — formulários e validação de esquema.
-- **TanStack Query** — gerenciamento de estado remoto, cache e loading/erro.
-- **next-auth (Credentials)** — autenticação JWT com sessão de 8h.
-- **date-fns** — formatação de datas e moeda (locale pt-BR).
-- **lucide-react** — ícones.
-- **Vitest + Playwright** — testes unitários e E2E.
+Em uma obra, uma compra pequena pode ser liberada pelo responsável local, mas uma compra grande precisa passar por mais
+gente. Sem controle, alguém aprova acima do que pode, a ordem é ignorada e ninguém sabe quem autorizou o quê.
 
-### Infraestrutura
-- **Docker Compose** — orquestração de back-end, front-end e PostgreSQL.
-- **GitHub Actions** — CI/CD e deploy.
+## A solução
 
----
+1. Cada obra tem **faixas de valor**, e cada faixa tem uma **lista ordenada de aprovadores**.
+2. Ao criar o pedido, o sistema soma os itens, encontra a faixa e grava a cadeia de aprovação junto com o pedido.
+3. Só o aprovador da etapa atual pode decidir. Rejeitar exige motivo e encerra o fluxo.
 
-## 🧠 Decisões técnicas
+## Desafios que resolvi
 
-1. **Arquitetura hexagonal no back-end**: o domínio não conhece HTTP nem banco. Exceções de negócio (`RegraDeNegocioException`, `EntidadeNaoEncontradaException`, etc.) são traduzidas para respostas RFC 7807 (`ProblemDetail`) pelo `ErroGlobalHandler`. Isso facilita testar o domínio isoladamente e trocar adaptadores.
+**1. Nunca haver duas faixas para o mesmo valor.** O domínio valida a sobreposição, mas dois administradores salvando ao
+mesmo tempo passariam pela validação. A garantia final fica no PostgreSQL, com uma restrição que recusa faixas
+sobrepostas na mesma obra:
 
-2. **Alçada materializada no pedido**: ao criar um pedido, o back-end já calcula a cadeia de aprovadores (com base na obra e valor total) e persiste as etapas (`EtapaAlcada`) vinculadas ao pedido. A lista de pendentes reflete o nível atual da alçada, calculado e persistido pelo back-end — não recalculado no front-end.
+```sql
+EXCLUDE USING gist (
+    obra_id WITH =,
+    numrange(limite_inferior, limite_superior, '[)') WITH &&
+)
+```
 
-3. **Front-end com Server Actions**: mutações (criar/editar/deletar faixa, aprovar/rejeitar pedido) são feitas via Next.js Server Actions, que chamam a API do back-end com o token JWT da sessão. Leitura de listas usa TanStack Query com `cache: 'no-store'` e revalidação por tag (`revalidateTag`).
+→ [`V2__constraints.sql`](backend/src/main/resources/db/migration/V2__constraints.sql)
 
-4. **Validação em duas camadas**: Zod no front-end (feedback imediato ao usuário) e Bean Validation (`@Valid`) + exceções de domínio no back-end (garantia de integridade mesmo que o front-end seja ignorado).
+**2. Dois cliques na mesma aprovação.** A decisão bloqueia a linha do pedido (`PESSIMISTIC_WRITE`) até o fim da transação.
+A segunda tentativa já encontra a etapa decidida e é recusada.
+→ [`PedidoService.java`](backend/src/main/java/com/br/obraflow/core/application/service/PedidoService.java)
 
-5. **NextAuth com estratégia JWT**: o `accessToken` do back-end é armazenado na sessão JWT e enviado no header `Authorization: Bearer` de cada requisição à API.
+**3. Trocar a ordem dos aprovadores.** Inverter duas pessoas viola a restrição de unicidade no meio da operação. As
+restrições passaram a ser verificadas só no `COMMIT` (`DEFERRABLE INITIALLY DEFERRED`).
+→ [`V3__constraints_deferrable_aprovadores.sql`](backend/src/main/resources/db/migration/V3__constraints_deferrable_aprovadores.sql)
 
----
+## Decisões técnicas e trade-offs
 
-## 📐 Regra de alçada — modelagem, cálculo e persistência
+| Decisão | Por quê | O que custa |
+|---|---|---|
+| **Gravar a cadeia no pedido** em vez de consultar a regra a cada decisão | Mudar a regra não altera pedidos em andamento, e o histórico fica fiel | Uma regra corrigida não vale para pedidos já abertos |
+| **Arquitetura hexagonal**, verificada com ArchUnit | A regra de alçada é Java puro: testa sem banco e sem HTTP | Mais classes e mapeamentos entre camadas |
+| **Regra no domínio e no banco** | O domínio explica o erro ao usuário; o banco segura a concorrência | A mesma regra existe em dois lugares |
+| **Recusar pedido sem faixa** em vez de aprovar direto | Falta de configuração não pode virar compra sem controle | O comprador espera o administrador criar a faixa |
+| **PostgreSQL embutido nos testes** | Testa migrações e restrições de verdade, sem depender de Docker | Testes mais lentos que com banco em memória |
 
-### Modelagem
-Uma **faixa de alçada** (`NivelAlcada`) pertence a uma obra e define:
-- `limiteInferior` (inclusivo) e `limiteSuperior` (exclusivo, `null` = sem teto).
-- Lista ordenada de aprovadores (`usuariosAprovadores`), na ordem do fluxo.
+## Resultados
 
-### Cálculo
-Ao criar um pedido, o `ServicoAlcada`:
-1. Soma o total dos itens (`quantidade × preçoUnitario`).
-2. Busca a faixa da obra onde `limiteInferior <= valorTotal` e (`limiteSuperior` é `null` OU `valorTotal < limiteSuperior`).
-3. Materializa as etapas de aprovação (`EtapaAlcada`) na ordem dos aprovadores da faixa, todas com situação `PENDENTE`.
-4. Persiste o pedido com `etapaAtual = 1`, `totalEtapas = N` e a cadeia completa.
+- **153 testes no back-end** (domínio, integração e arquitetura), **12 de componentes** e **32 de ponta a ponta** com
+  Playwright.
+- De ponta a ponta, os testes cobrem aprovação em cadeia, rejeição com motivo e valor sem faixa cadastrada.
 
-### Fluxo de decisão
-- Somente o **aprovador da etapa corrente** (`situacao = PENDENTE`) pode decidir.
-- `APROVADO` → avança para a próxima etapa; se não houver próxima, o pedido fica `APROVADO`.
-- `REJEITADO` → exige `motivo` obrigatório, interrompe o fluxo e o pedido fica `REJEITADO`.
-- Decisões fora de ordem são rejeitadas pelo back-end (`RegraDeNegocioException`).
+## Arquitetura
 
-### Valores sem regra aplicável
-Se nenhum faixa cobrir o valor do pedido, o back-end impede a criação com erro claro (documentado na exceção de negócio).
+```mermaid
+flowchart LR
+    UI["Next.js"] -->|"REST + JWT"| IN["Adaptadores de entrada<br/>controllers HTTP"]
+    subgraph core["Core: sem HTTP e sem banco"]
+        APP["Casos de uso"] --> DOM["Domínio<br/>pedido e alçada"]
+    end
+    IN --> APP
+    APP --> OUT["Adaptadores de saída<br/>JPA, JWT, BCrypt"]
+    OUT --> DB[("PostgreSQL")]
+```
 
----
+## Rodar localmente
 
-## 🔌 Comunicação front-end ↔ back-end
-
-O front-end consome a API REST do back-end através do módulo `src/lib/api.ts`:
-
-- `BACKEND_URL` (default `http://localhost:8080`) → todas as requisições vão para `${BACKEND_URL}/api/v1{path}`.
-- Autenticação: token JWT obtido no login (`/auth/login`) e incluído no header `Authorization: Bearer <token>`.
-- Mutações usam Next.js Server Actions (`actions.ts`) que chamam `apiFetch` com o token da sessão.
-- Listas usam TanStack Query (`useQuery`) com `cache: 'no-store'` para evitar dados obsoletos.
-
-Exemplo de fluxo de criação de pedido:
-1. Front-end envia `POST /api/v1/pedidos` com `{ obraId, fornecedorId, dataPedido, observacoes, itens[] }`.
-2. Back-end calcula total, determina a alçada, retorna `PedidoResultado` com cadeia de etapas.
-3. Front-end redireciona para `/pedidos` e recarrega a lista.
-
----
-
-## 🛡 Consistência e integridade dos dados
-
-- **Transações JPA**: criação de pedido e materialização da alçada ocorrem em uma única transação.
-- **Controle de concorrência**: `OptimisticLockingFailureException` tratado com HTTP 409.
-- **Integridade referencial**: remoção de faixa bloqueada se houver pedidos vinculados (`DataIntegrityViolationException` → HTTP 409).
-- **Validação de domínio**: regras como "limite superior > limite inferior", "mínimo 1 aprovador", "motivo obrigatório na rejeição" são aplicadas no back-end.
-- **Erro padronizado**: `ErroGlobalHandler` retorna `ProblemDetail` (RFC 7807) com status, título, tipo, detalhe e timestamp.
-
----
-
-## ▶ Como executar localmente
-
-### Pré-requisitos
-- Java 17+ (back-end)
-- Node.js 20+ (front-end)
-- Docker e Docker Compose (opcional, para subir tudo de uma vez)
-
-### Com Docker Compose (recomendado)
-
-Na raiz do repositório:
+Com Docker, na raiz do projeto:
 
 ```bash
-docker-compose up --build
+docker compose up --build
 ```
 
-Isso sobe:
-- PostgreSQL na porta `5432` (banco `obraflow`).
-- Back-end na porta `8080`.
-- Front-end na porta `3000`.
+Abra http://localhost:3000. O banco já sobe com obras, faixas, usuários e pedidos de exemplo. A documentação da API fica
+em http://localhost:8080/swagger-ui.html.
 
-Acesse: `http://localhost:3000`
-
-### Sem Docker (manual)
-
-**Back-end:**
-```bash
-cd backend
-./mvnw spring-boot:run
-```
-O back-end sobe em `http://localhost:8080` e roda as migrações Flyway + seed de dados de demonstração automaticamente.
-
-**Front-end:**
-```bash
-cd frontend
-cp .env.local.example .env.local  # confira BACKEND_URL=http://localhost:8080
-npm install
-npm run dev
-```
-O front-end sobe em `http://localhost:3000`.
-
-### Variáveis de ambiente
-
-`backend/src/main/resources/application.yml` (sobrescrevível por variáveis de ambiente):
-```
-spring.datasource.url=jdbc:postgresql://localhost:5432/obraflow
-spring.datasource.username=obraflow
-spring.datasource.password=obraflow
-app.demo.enabled=true        # OBRAFLOW_DEMO_ENABLED
-app.demo.senha-padrao=obraflow123  # OBRAFLOW_DEMO_SENHA
-```
-
-`frontend/.env.local`:
-```
-BACKEND_URL=http://localhost:8080
-NEXTAUTH_URL=http://localhost:3000
-NEXTAUTH_SECRET=obraflow-local-dev-secret-change-me-please-32bytes-min
-```
-
-### Usando Neon em produção
-
-O backend funciona com qualquer PostgreSQL gerenciado, inclusive o [Neon](https://neon.com). Como o Neon exige SSL e fornece uma URL completa, basta sobrescrever a URL do datasource — o `application.yml` aceita tanto `DB_URL` quanto `SPRING_DATASOURCE_URL` (esta última tem precedência por ser variável de ambiente do Spring Boot).
-
-1. No Neon Console, copie a connection string **direta** (sem `-pooler`) da branch principal.
-2. Converta para JDBC e acrescente `sslmode=require`:
-
-```text
-jdbc:postgresql://ep-xxxxxxxx.us-east-2.aws.neon.tech/neondb?sslmode=require
-```
-
-3. Configure as variáveis no serviço do backend (Render, VPS, etc.):
-
-```text
-SPRING_DATASOURCE_URL=jdbc:postgresql://ep-xxxxxxxx.us-east-2.aws.neon.tech/neondb?sslmode=require
-SPRING_DATASOURCE_USERNAME=neondb_owner
-SPRING_DATASOURCE_PASSWORD=npg_xxxxxxxxxxxx
-OBRAFLOW_JWT_SECRET=<segredo com 32+ caracteres>
-```
-
-> Use a URL **direta** (sem `-pooler`) para o backend. O Flyway roda as migrations na inicialização e usa advisory lock de sessão, que não funciona no pooler em modo transação. Se quiser usar o pooler para o tráfego normal, configure uma URL separada para o Flyway (`SPRING_FLYWAY_URL`).
-
-Na primeira subida, o Flyway aplica `V1`–`V3` e o `DemoDataSeeder` popula usuários, obras, faixas e pedidos. Valide com:
+## Testes
 
 ```bash
-curl https://<backend>/actuator/health
+cd backend && ./mvnw verify       # não precisa de banco instalado
+cd frontend && npm ci && npm test
+cd frontend && npm run test:e2e   # com a aplicação rodando
 ```
 
-**Limites do plano gratuito do Neon:** 100 CU-hours por projeto/mês, 1 GB de storage, 5 GB de egress, e o compute é suspenso após 5 minutos de inatividade (o primeiro acesso depois disso paga um cold start). Escolha a região do Neon mais próxima da região do backend para reduzir latência. Se aparecerem erros transitórios de conexão após a suspensão, ajuste o pool do Hikari (`SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE`, `SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT`).
+## O que eu faria a seguir
 
-> Para migrar dados existentes de outro Postgres, use `pg_dump`/`pg_restore` com a URL direta do Neon. O dump já inclui o histórico do Flyway, então as migrations não são reaplicadas. Para um ambiente novo, deixe o banco vazio e deixe o Flyway + seed criarem tudo.
+- Avisar o próximo aprovador por e-mail a cada etapa.
+- Trocar o login próprio por um provedor OAuth.
+- Rodar as migrações em uma etapa do deploy, e não na subida da aplicação.
 
-### Deploy no Render: `==> Timed Out`
-
-Se o log mostra `Tomcat started on port 8080` e `Started ObraflowApplication`, mas o deploy termina em `==> Timed Out`, **o banco e o código estão ok**: o Render não conseguiu validar porta/health check a tempo. Aja nesta ordem:
-
-1. **Environment → `PORT=8080`**. O Render espera `10000` por padrão. Sem essa variável ele pode continuar escaneando portas mesmo com o Tomcat já em 8080.
-2. **Settings → Health Checks → Health Check Path = `/actuator/health/readiness`**. Qualquer caminho protegido (ex.: `/`) devolve `401`, e o Render trata como check falho. Se preferir, limpe o campo para voltar ao check TCP.
-3. Confirme que `OBRAFLOW_JWT_SECRET` tem 32+ caracteres — sem isso o app nem sobe.
-4. Faça o redeploy.
-
-O path `/actuator/health/readiness` responde `200` assim que o contexto Spring está pronto, sem depender do banco (evita falha por cold start do Neon). O `/actuator/health` também funciona, mas inclui o check de banco e pode retornar `503` durante o cold start.
-
-**Sobre o tempo de startup:** no plano Free (0.1 CPU / 512 MB) esse Spring Boot levou ~206 s para iniciar. O `backend/Dockerfile` aplica flags de JVM para reduzir isso (`TieredStopAtLevel=1`, `UseSerialGC`, `MaxRAMPercentage`), mas o plano Free **hiberna após 15 min** de inatividade e repete o cold start a cada acesso. Para uso contínuo (inclusive o front-end na Vercel), use no mínimo o plano `Starter` (0.5 CPU) ou o `1c-2g`, recomendado pelo Render para aplicações JVM.
+Mais telas em [`assets/`](assets/).
 
 ---
 
-## 🧪 Como rodar os testes
-
-### Back-end (JUnit 5 + ArchUnit)
-
-```bash
-cd backend
-./mvnw verify
-```
-
-Sobe um **PostgreSQL embutido** (zonky) por teste — não depende do banco local. Valida migrações Flyway, regras de negócio da alçada e a arquitetura hexagonal (ArchUnit).
-
-### Front-end — testes unitários (Vitest)
-
-```bash
-cd frontend
-npm test
-```
-
-Cobre componentes (formulário de pedido, simulador de alçada) com Testing Library.
-
-### Front-end — testes E2E (Playwright, 32 testes)
-
-```bash
-cd frontend
-npm run test:e2e
-```
-
-Pré-requisitos: back-end rodando em `:8080` (com seed de demonstração) e front-end em `:3000` (o Playwright reutiliza servidores existentes). A suíte sobe o Chromium e cobre, entre outros:
-
-- **Login**: credenciais válidas/inválidas, validação de campos, logout.
-- **Pedidos**: criação com N itens e totalização, validações, bloqueio quando não há regra de alçada para o valor.
-- **Aprovação**: detalhes com itens/etapas/histórico, aprovação em cadeia (etapa 1 → 2 → 3), rejeição com motivo, bloqueio de decisão fora de ordem.
-- **Alçadas**: CRUD completo de faixas (criar, editar/reordenar aprovadores, excluir), simulador, autorização (não-ADMIN redirecionado).
-- **Estados de UI**: empty states, loading, tema claro/escuro, responsividade mobile.
-
----
-
-## 🌱 Dados de demonstração
-
-O `DemoDataSeeder` (back-end) carrega automaticamente (quando o banco está vazio):
-
-- **7 usuários**: Amanda (ADMIN/APROVADOR), João (APROVADOR), Patricia (APROVADOR), Bruno (APROVADOR), Carlos (COMPRADOR), Rafael (COMPRADOR), Marcos (ADMIN).
-- **3 obras**: Edifício Horizonte (OBRA-001), Residência Vila Nova (OBRA-002), Reforma Centro Histórico (OBRA-003).
-- **6 faixas de alçada** distribuídas pelas obras.
-- **3 fornecedores**.
-- **6 pedidos** em diferentes estados: pendente (aguardando primeira decisão), pendente duplo (etapa 1 aprovada), aprovado (3 etapas), rejeitado (com motivo), e mais dois pendentes.
-
-Credênciais de exemplo (senha: `obraflow123`, configurada em `app.demo.senha-padrao`):
-- `carlos.menezes@obraflow.com.br` (Comprador)
-- `amanda.souza@obraflow.com.br` (Aprovador/Admin)
-- `joao.lima@obraflow.com.br` (Aprovador)
-
----
-
-## 📡 Endpoints da API
-
-Base: `http://localhost:8080/api/v1`
-
-### Autenticação
-| Método | Endpoint | Descrição |
-|--------|----------|-----------|
-| POST | `/auth/login` | Autentica e retorna `accessToken` |
-| GET | `/auth/me` | Perfil do usuário autenticado |
-
-### Obras
-| Método | Endpoint | Descrição |
-|--------|----------|-----------|
-| GET | `/obras` | Lista obras |
-| GET | `/obras/{id}` | Detalha uma obra |
-| POST | `/obras` | Cadastra obra |
-
-### Fornecedores
-| Método | Endpoint | Descrição |
-|--------|----------|-----------|
-| GET | `/fornecedores` | Lista fornecedores |
-| GET | `/fornecedores/{id}` | Detalha fornecedor |
-| POST | `/fornecedores` | Cadastra fornecedor |
-
-### Pedidos
-| Método | Endpoint | Descrição |
-|--------|----------|-----------|
-| POST | `/pedidos` | Cria pedido (cabeçalho + N itens + alçada) |
-| GET | `/pedidos` | Lista pedidos paginada com filtros |
-| GET | `/pedidos/{id}` | Detalha pedido (itens + histórico da alçada) |
-| POST | `/pedidos/{id}/decisoes` | Registra aprovação ou rejeição (motivo obrigatório em rejeição) |
-
-### Alçadas
-| Método | Endpoint | Descrição |
-|--------|----------|-----------|
-| GET | `/obras/{obraId}/niveis` | Lista faixas de alçada de uma obra |
-| POST | `/obras/{obraId}/niveis` | Cadastra nova faixa |
-| PUT | `/niveis/{nivelId}` | Atualiza faixa e aprovadores |
-| DELETE | `/niveis/{nivelId}` | Remove faixa (bloqueada se houver pedidos vinculados) |
-| GET | `/niveis/{nivelId}/simulacao?valor=X` | Simula cadeia de aprovação para um valor |
-
-### Usuários
-| Método | Endpoint | Descrição |
-|--------|----------|-----------|
-| GET | `/usuarios` | Lista usuários |
-
-Documentação interativa: `http://localhost:8080/swagger-ui.html`
-
----
-
-## 🚀 O que mudaria em produção
-
-1. **Segurança**: substituir `next-auth` Credentials por provedor OAuth2/OIDC (ex: Keycloak, Auth0, Azure AD); cookie `secure` e `sameSite`; HTTPS obrigatório.
-2. **Segredo**: `NEXTAUTH_SECRET` e senhas do banco via variáveis de ambiente/secrets manager, nunca no repositório.
-3. **Banco**: PostgreSQL gerenciado com backups, conexão pooling ajustado e migrations executadas em pipeline de migração, não na inicialização da app.
-4. **Observabilidade**: logs estruturados, métricas (Micrometer/Prometheus), tracing distribuído e health checks.
-5. **Notificações**: substituir a lista hardcoded por um serviço real de notificação (e-mail, push, WebSocket) acionado por eventos de aprovação/rejeição.
-6. **Cache**: Redis para cache de sessão e consultas frequentes; CDN para assets estáticos.
-7. **Testes**: aumentar cobertura de testes de integração e contratos de API (Pact); testes de carga nos endpoints críticos.
-8. **Resiliência**: circuit breaker e retry com backoff nas chamadas entre serviços; timeouts configurados.
-9. **CI/CD**: pipeline com build, testes, análise estática (Sonar), scan de dependências e deploy em ambiente de staging antes da produção.
-
----
-
-## 🖼 Telas
-
-### Login (`/login`)
-
-![Tela de login](assets/tela-login.png)
-
-### Pedidos — lista (`/pedidos`)
-
-![Lista de pedidos](assets/tela-pedidos-lista.png)
-
-### Pedidos — detalhe com alçada e histórico (`/pedidos/[id]`)
-
-![Detalhe do pedido](assets/tela-pedido-detalhe.png)
-
-Aprovar/rejeitar aparece somente para o aprovador da etapa corrente; a rejeição exige motivo:
-
-![Diálogo de rejeição com motivo obrigatório](assets/tela-rejeicao-dialog.png)
-
-### Novo pedido (`/pedidos/novo`)
-
-Formulário com obra, fornecedor e N itens; o botão "Cadastrar Pedido" só habilita quando o formulário é válido:
-
-![Formulário de novo pedido de compra](assets/tela-pedido-novo.png)
-
-### Alçadas — seletor de obras (`/alcadas`)
-
-![Seletor de obras para regras de alçada](assets/tela-alcadas-seletor.png)
-
-### Alçadas — regras da obra (`/alcadas/[obraId]`)
-
-CRUD de faixas com cadeia ordenada de aprovadores:
-
-![Regras de alçada da obra com faixas e aprovadores](assets/tela-alcadas-regras.png)
-
-### Alçadas — simulador
-
-Consulta a cadeia de aprovação que um valor específico dispararia:
-
-![Simulador de alçada](assets/tela-alcadas-simulador.png)
-
-### Modo escuro
-
-![Lista de pedidos em modo escuro](assets/tela-dark-mode.png)
-
-### Responsividade mobile
-
-![Lista de pedidos em viewport mobile](assets/tela-mobile-lista.png)
-
----
-
-## ✅ Critérios de avaliação (desafio)
-
-| Critério | Status | Evidência |
-|----------|--------|-----------|
-| Funcionamento completo (front + back + persistência) | ✅ Implementado | Suíte E2E Playwright (32 testes) + `./mvnw verify` |
-| Modelagem das regras de alçada | ✅ Implementado e persistido | Seção [Regra de alçada](#regra-de-alçada) + testes de CRUD/simulador de faixas |
-| Qualidade de código / organização | ✅ Arquitetura hexagonal (back) + componentes organizados (front) | ArchUnit no `mvnw verify`; `tsc --noEmit` e ESLint limpos |
-| Desenho de UI (hierarquia, clareza, consistência) | ✅ Layout consistente com Sidebar/Header, loading/empty/erro | Screenshots na seção [Telas](#telas); testes de estados de UI |
-| Estados (loading / empty / erro), validações | ✅ loading.tsx, EmptyState, ErrorState, validação Zod + domínio | Testes E2E de empty state e validações; Vitest nos formulários |
-| Documentação (Decisões técnicas) | ✅ Este README | — |
-
----
-
-**Contato do desafio:** Jonathan Bispo — WhatsApp: +55 71 99204-4335 — E-mail: contrato@obraflow.io
+Feito por [Maicon Douglas](https://github.com/MDProgramado) ·
+[LinkedIn](https://www.linkedin.com/in/maicon-douglas-1a4718351/)
