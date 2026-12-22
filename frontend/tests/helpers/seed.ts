@@ -33,7 +33,7 @@ export const OBRAS = {
   obra1: { codigo: 'OBRA-001', nome: 'Edificio Horizonte' },
   /** Residencia Vila Nova — faixas [0,5k) Patricia; [5k,∞) Patricia→Bruno */
   obra2: { codigo: 'OBRA-002', nome: 'Residencia Vila Nova' },
-  /** Reforma Centro Historico — faixas [0,1k) Bruno; [25k,∞) Amanda→João→Patricia (GAP 1k–25k) */
+  /** Reforma Centro Historico — faixas [0,25k) Bruno; [25k,∞) Amanda→João→Patricia */
   obra3: { codigo: 'OBRA-003', nome: 'Reforma Centro Historico' },
 } as const;
 

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { login, selectRadix } from './helpers/ui';
-import { apiLogin, getObras, getFornecedores, dispose } from './helpers/api';
+import { apiLogin, getObras, getFornecedores, criarObra, dispose } from './helpers/api';
 import { USUARIOS, OBRAS, FORNECEDORES } from './helpers/seed';
 
 test.describe('Cadastro de pedido de compra', () => {
@@ -104,9 +104,16 @@ test.describe('Cadastro de pedido de compra', () => {
     await expect(novaLinha).toContainText(/Pendente/);
   });
 
-  test('impede criação quando não há regra de alçada para o valor (OBRA-003 gap)', async ({ page }) => {
-    // OBRA-003 tem faixas [0,1k) e [25k,∞) — R$ 5.000 fica no gap (1k–25k)
-    await selectRadix(page, 'Obra', new RegExp(OBRAS.obra3.codigo));
+  test('impede criação quando não há regra de alçada para o valor', async ({ page }) => {
+    // Obra isolada, criada sem nenhuma faixa: qualquer valor fica sem regra de alçada.
+    // Não depende do seed, que cobre todos os valores nas obras de exemplo.
+    const admin = await apiLogin(USUARIOS.amanda.email);
+    const codigo = `E2E-${Date.now().toString(36).slice(-6).toUpperCase()}`;
+    await criarObra(admin, codigo, 'Obra E2E sem faixa');
+    await dispose(admin);
+    await page.goto('/pedidos/novo');
+
+    await selectRadix(page, 'Obra', new RegExp(codigo));
     await selectRadix(page, 'Fornecedor', FORNECEDORES.pisos);
 
     await page.getByLabel('Descrição *').fill('Item sem faixa');
