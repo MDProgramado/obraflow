@@ -102,7 +102,7 @@ class PedidoFluxoAprovacaoIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"decisao\": \"APROVADO\"}")
                         .with(autenticadoComo(AMANDA, "APROVADOR")))
-                .andExpect(status().isUnprocessableEntity());
+                .andExpect(status().isUnprocessableContent());
     }
 
     @Test
@@ -152,7 +152,7 @@ class PedidoFluxoAprovacaoIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"decisao\": \"APROVADO\"}")
                         .with(autenticadoComo(AMANDA, "APROVADOR")))
-                .andExpect(status().isUnprocessableEntity());
+                .andExpect(status().isUnprocessableContent());
     }
 
     @Test
@@ -164,7 +164,7 @@ class PedidoFluxoAprovacaoIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"decisao\": \"APROVADO\"}")
                         .with(autenticadoComo(JOAO, "APROVADOR")))
-                .andExpect(status().isUnprocessableEntity())
+                .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.detail").exists());
     }
 
@@ -176,7 +176,7 @@ class PedidoFluxoAprovacaoIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"decisao\": \"REJEITADO\", \"motivo\": \"\"}")
                         .with(autenticadoComo(AMANDA, "APROVADOR")))
-                .andExpect(status().isUnprocessableEntity())
+                .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("motivo")));
     }
 

@@ -8,7 +8,6 @@ import com.br.obraflow.core.application.dto.command.PedidoComando;
 import com.br.obraflow.core.application.dto.result.PedidoPaginaResultado;
 import com.br.obraflow.core.application.dto.result.PedidoResultado;
 import com.br.obraflow.core.application.port.in.PedidoUseCase;
-import com.br.obraflow.core.domain.pedido.Ator;
 import com.br.obraflow.core.domain.pedido.FiltroPedido;
 import com.br.obraflow.core.domain.pedido.SituacaoPedido;
 import io.swagger.v3.oas.annotations.Operation;

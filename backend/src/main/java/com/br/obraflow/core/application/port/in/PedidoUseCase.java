@@ -2,7 +2,6 @@ package com.br.obraflow.core.application.port.in;
 
 import com.br.obraflow.core.application.dto.command.DecisaoComando;
 import com.br.obraflow.core.application.dto.command.PedidoComando;
-import com.br.obraflow.core.application.dto.result.PedidoListaResultado;
 import com.br.obraflow.core.application.dto.result.PedidoPaginaResultado;
 import com.br.obraflow.core.application.dto.result.PedidoResultado;
 import com.br.obraflow.core.domain.pedido.Ator;

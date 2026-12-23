@@ -5,7 +5,6 @@ import com.br.obraflow.core.application.dto.command.ItemPedidoComando;
 import com.br.obraflow.core.application.dto.command.PedidoComando;
 import com.br.obraflow.core.application.dto.result.AlcadaListaResultado;
 import com.br.obraflow.core.application.dto.result.AlcadaResultado;
-import com.br.obraflow.core.application.dto.result.AprovadorResultado;
 import com.br.obraflow.core.application.dto.result.AprovadorResumo;
 import com.br.obraflow.core.application.dto.result.EtapaResultado;
 import com.br.obraflow.core.application.dto.result.FornecedorResultado;

@@ -10,6 +10,9 @@ que ordem.
 [Ver no ar](https://obraflow-xi-liard.vercel.app) · Entre com `carlos.menezes@obraflow.com.br` (comprador) ou
 `amanda.souza@obraflow.com.br` (aprovadora e admin), senha `obraflow123`
 
+> A API fica no plano gratuito do Render e dorme sem uso. O primeiro acesso pode levar cerca de 2 minutos; depois,
+> responde em poucos segundos.
+
 ![Detalhe do pedido com a cadeia de aprovação](assets/tela-pedido-detalhe.png)
 
 > Nasceu de um desafio técnico de processo seletivo. O enunciado pedia três telas e uma API, com stack livre; a
@@ -61,7 +64,7 @@ restrições passaram a ser verificadas só no `COMMIT` (`DEFERRABLE INITIALLY D
 
 ## Resultados
 
-- **153 testes no back-end** (domínio, integração e arquitetura), **12 de componentes** e **32 de ponta a ponta** com
+- **151 testes no back-end** (domínio, integração e arquitetura), **12 de componentes** e **32 de ponta a ponta** com
   Playwright.
 - De ponta a ponta, os testes cobrem aprovação em cadeia, rejeição com motivo e valor sem faixa cadastrada.
 

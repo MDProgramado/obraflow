@@ -1,6 +1,5 @@
 package com.br.obraflow.adapters.outbound.persistence.repository;
 
-import com.br.obraflow.adapters.outbound.persistence.entity.EtapaAlcadaEntity;
 import com.br.obraflow.adapters.outbound.persistence.entity.PedidoCompraEntity;
 import com.br.obraflow.adapters.outbound.persistence.projection.ContagemItensProjecao;
 import com.br.obraflow.adapters.outbound.persistence.projection.EtapaProjecao;
